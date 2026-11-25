@@ -1,0 +1,201 @@
+# MP4 to Text
+
+A Windows desktop application that extracts speech from a video file (`.mp4` and other formats) and **transcribes it to text**, with optional recognition of different speakers (*speaker diarization*). All processing happens **locally**: no audio or video is sent to external services.
+
+## Features
+
+- Graphical interface (Tkinter) and command-line mode (CLI).
+- Transcription with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (OpenAI Whisper models on CTranslate2).
+- Audio is decoded directly from the video via PyAV: **FFmpeg is not required**.
+- Speaker recognition with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (pyannote 3.0 segmentation + WeSpeaker ResNet34 embeddings).
+- Selectable model, language and device (CPU / CUDA GPU, with automatic fallback to CPU).
+- VAD filter to skip silences.
+- Progress bar, estimated remaining time, and cancellation at any moment.
+- Rename recognized speakers (e.g. "Person 1" → "Mario").
+- Export to `.txt` and `.srt`, or copy to the clipboard.
+- Can be built into a single `.exe` with PyInstaller.
+
+## Supported formats
+
+Input: `.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`, `.m4a`, `.mp3`, `.wav` (any file with an audio track readable by PyAV).
+Output: `.txt` (with or without timestamps) and `.srt` (subtitles).
+
+## Requirements
+
+- Windows (model paths are based on `%LOCALAPPDATA%`; the build script is a `.bat`).
+- Python 3.10+ (3.11/3.12 recommended) with Tkinter.
+- Dependencies (`requirements.txt`):
+
+| Package | Version | Purpose |
+|---|---|---|
+| `faster-whisper` | >= 1.2.1 | Transcription (brings in PyAV, CTranslate2, tokenizers, onnxruntime) |
+| `sherpa-onnx` | >= 2.0.2 | Speaker recognition |
+| `pyinstaller` | >= 6.22 | Building the executable |
+
+- Optional: NVIDIA GPU with CUDA/cuDNN to speed up transcription.
+
+## Installation (development)
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python mp4_to_text.py
+```
+
+## Usage
+
+### Graphical interface
+
+Run `python mp4_to_text.py` (or `mp4_to_text.exe`) with no arguments.
+
+1. **Video file** – pick the file with *Browse...* or paste the path.
+2. **Options**
+   - *Model*: Whisper model size (see table below). Default: `small`.
+   - *Language*: automatic detection or a fixed language.
+   - *Device*: `auto`, `cpu`, `cuda`.
+   - *Skip silences (VAD)*: enabled by default.
+   - *Recognize different voices*: enables diarization; *Number of voices* = `Auto` or 2–10.
+   - *Show timestamps in text*: immediately refreshes the displayed text.
+3. **▶ Transcribe** starts processing; **■ Cancel** stops it.
+4. When finished: **Rename voices...**, **Copy**, **Save .txt**, **Save .srt**.
+
+The text area is editable; saving to `.txt` writes the current content of the text area.
+
+### Command line
+
+If at least one argument is passed, the app runs without the GUI:
+
+```powershell
+mp4_to_text.exe video.mp4 -o transcript.txt [options]
+```
+
+| Option | Description |
+|---|---|
+| `video` | Input file (required) |
+| `-o`, `--output` | Output `.txt` or `.srt` file (required) |
+| `--model` | `tiny`, `base`, `small` (default), `medium`, `large-v3-turbo`, `large-v3` |
+| `--lang` | Language code (e.g. `it`, `en`); automatic detection if omitted |
+| `--device` | `auto` (default), `cpu`, `cuda` |
+| `--no-vad` | Disable the silence filter |
+| `--speakers N` | Enable speaker recognition: `0` = automatic count, `N` = number of speakers |
+| `--timestamps` | Add timestamps to the `.txt` output |
+
+On error, a `<output>.error.txt` file is written and the exit code is `1`.
+
+Example:
+
+```powershell
+mp4_to_text.exe meeting.mp4 -o meeting.srt --model medium --lang it --speakers 3
+```
+
+## Whisper models
+
+| Model | Size | Notes |
+|---|---|---|
+| `tiny` | ~75 MB | Very fast, low accuracy |
+| `base` | ~145 MB | Fast |
+| `small` | ~480 MB | Good trade-off (default) |
+| `medium` | ~1.5 GB | Accurate, slow |
+| `large-v3-turbo` | ~1.6 GB | Very accurate, fast |
+| `large-v3` | ~3 GB | Most accurate, slowest |
+
+Languages selectable in the GUI: Italian, English, French, German, Spanish, Portuguese, Dutch, Russian, Chinese, Japanese, Arabic (plus *Auto-detect*).
+
+## Model download and storage
+
+Models are downloaded **on first use** (an internet connection is required) and reused afterwards:
+
+```
+%LOCALAPPDATA%\mp4_to_text\models\
+├── (Whisper models downloaded from Hugging Face)
+└── diarization\
+    ├── pyannote-segmentation-3.0.onnx
+    └── wespeaker_en_voxceleb_resnet34_LM.onnx
+```
+
+The diarization models come from the `k2-fsa/sherpa-onnx` releases on GitHub.
+
+## How it works
+
+1. **Whisper model loading** (`float16` on CUDA, `int8` on CPU; if CUDA fails, it falls back to CPU).
+2. **Audio extraction** with PyAV → `float32` array, mono, 16 kHz.
+3. **Diarization** (if enabled): sherpa-onnx produces speaker turns; speakers are numbered in order of appearance. With an automatic speaker count, the clustering threshold `CLUSTER_THRESHOLD = 0.5` is used (lower = more distinct speakers).
+4. **Transcription** (beam size 5, optional VAD). With diarization enabled, word-level timestamps are used to split each Whisper segment into speaker-homogeneous pieces.
+5. Segments are streamed to the GUI through a `queue.Queue`; transcription runs in a separate thread (`Transcriber`) and can be cancelled.
+
+### Output format
+
+- **Without speakers**: one line per segment; with timestamps `[hh:mm:ss - hh:mm:ss] text`.
+- **With speakers**: one paragraph per turn, `Person 1: text...` (with `[hh:mm:ss]` if timestamps are on); consecutive segments from the same speaker are merged.
+- **SRT**: numbered blocks with `hh:mm:ss,mmm` times, prefixed with the speaker name when present.
+
+## Project structure
+
+```
+mp4-to-txt/
+├── mp4_to_text.py      # Whole application (GUI, CLI, transcription, diarization)
+├── requirements.txt    # Python dependencies
+├── build_exe.bat       # Executable build script
+├── mp4_to_text.spec    # Generated PyInstaller spec
+├── LICENSE             # MIT license
+└── .venv/              # Virtual environment (do not commit)
+```
+
+Main components of `mp4_to_text.py`:
+
+| Element | Role |
+|---|---|
+| `extract_audio` | Decodes audio from the video |
+| `ensure_diarization_models` / `_download` | Downloads the diarization models |
+| `diarize`, `SpeakerLookup`, `split_by_speaker` | Speaker recognition and assignment |
+| `Transcriber` (thread) | Background transcription pipeline |
+| `App`, `RenameDialog` | Tkinter interface |
+| `render_plain`, `render_srt`, `fmt_ts` | Output formatting |
+| `run_cli`, `main` | CLI mode / entry point |
+
+## Building the executable
+
+```powershell
+build_exe.bat
+```
+
+The script uses `.venv`, upgrades the dependencies, cleans previous builds and runs PyInstaller (`--onefile --windowed`), bundling the data/binaries of `faster_whisper`, `ctranslate2`, `onnxruntime`, `av`, `tokenizers` and `sherpa_onnx`. Result: `dist\mp4_to_text.exe`.
+
+Note: because it is a *windowed* app, `stdout`/`stderr` are redirected to `os.devnull` to avoid errors from libraries such as `tqdm` and `huggingface_hub`.
+
+## Known limitations
+
+- The speaker embedding model (`wespeaker_en_voxceleb`) is trained on English voices; quality on other languages may vary.
+- All audio is loaded into memory: very long files need proportionally more RAM.
+- The first run with a new model requires a download and extra loading time.
+
+## License
+
+This project is released under the MIT License (see the [LICENSE](LICENSE) file).
+
+```
+MIT License
+
+Copyright (c) 2026 Massimo Iannuzzi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+The project relies on third-party components (faster-whisper, sherpa-onnx, Whisper models, pyannote, WeSpeaker) that are subject to their own licenses.
