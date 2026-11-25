@@ -133,7 +133,7 @@ The diarization models come from the `k2-fsa/sherpa-onnx` releases on GitHub.
 ## Project structure
 
 ```
-mp4-to-txt/
+mp4-to-text/
 ├── mp4_to_text.py      # Whole application (GUI, CLI, transcription, diarization)
 ├── requirements.txt    # Python dependencies
 ├── build_exe.bat       # Executable build script
