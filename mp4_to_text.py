@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import multiprocessing
 import os
 import queue
 import shutil
@@ -791,6 +792,9 @@ def run_cli(argv: list[str]) -> int:
 
 
 def main():
+    # In a frozen executable, multiprocessing helpers (e.g. the resource tracker
+    # on Linux) re-run the program: handle them before parsing the arguments.
+    multiprocessing.freeze_support()
     if len(sys.argv) > 1:
         sys.exit(run_cli(sys.argv[1:]))
     App().mainloop()
