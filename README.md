@@ -52,6 +52,25 @@ python mp4_to_text.py
 
 ### Linux
 
+> **Important:** on many Linux distributions, Python's graphical library (**Tkinter**) is **not installed by default**. It must be installed as a system package: it cannot be installed with `pip` inside the virtual environment. Without it the application does not start, not even in command line mode, and fails with `ModuleNotFoundError: No module named 'tkinter'`.
+
+First install the system packages (Debian/Ubuntu):
+
+```bash
+sudo apt update
+sudo apt install python3-tk python3-venv
+```
+
+Check that Tkinter is available (it prints the Tk version):
+
+```bash
+python3 -c "import tkinter; print(tkinter.TkVersion)"
+```
+
+An existing `.venv` created from the system Python sees Tkinter as soon as the package is installed: there is no need to recreate it.
+
+Then create the virtual environment and install the Python dependencies:
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -100,10 +119,14 @@ mp4_to_text.exe video.mp4 -o transcript.txt [options]
 | `--lang` | Language code (e.g. `it`, `en`); automatic detection if omitted |
 | `--device` | `auto` (default), `cpu`, `cuda` |
 | `--no-vad` | Disable the silence filter |
-| `--speakers N` | Enable speaker recognition: `0` = automatic count, `N` = number of speakers |
+| `--speakers N` | Enable speaker recognition: `0` = automatic count, `N` = number of speakers (negative values are rejected) |
 | `--timestamps` | Add timestamps to the `.txt` output |
 
-On error, a `<output>.error.txt` file is written and the exit code is `1`.
+The output location is checked before transcribing. Invalid arguments, including an output that cannot be written, print a message and exit with code `2`.
+
+If the transcription fails, a `<output>.error.txt` file is written when possible and the exit code is `1`. If only writing the output fails, the transcription is saved to a new file in the home directory (or in the temporary directory) and its path is reported.
+
+On Windows the executable has no console of its own: it writes help and errors to the terminal it was started from. The terminal does not wait for it, so the messages may appear after the prompt (use `start /wait` to wait and read the exit code).
 
 Example:
 

@@ -20,6 +20,7 @@ import queue
 import shutil
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -29,6 +30,7 @@ from tkinter import filedialog, messagebox, ttk
 
 # In a "windowed" .exe stdout/stderr are None: some libraries (tqdm,
 # huggingface_hub) write to them and would fail.
+MISSING_STREAMS = [n for n in ("stdout", "stderr") if getattr(sys, n) is None]
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
 if sys.stderr is None:
@@ -665,8 +667,7 @@ class App(tk.Tk):
                                             defaultextension=".txt",
                                             filetypes=[("Text", "*.txt")])
         if path:
-            Path(path).write_text(self.text.get("1.0", "end-1c"), encoding="utf-8")
-            self.var_status.set(f"Saved: {path}")
+            self.write_output(path, self.text.get("1.0", "end-1c"))
 
     def save_srt(self):
         d, name = self.default_out(".srt")
@@ -674,8 +675,17 @@ class App(tk.Tk):
                                             defaultextension=".srt",
                                             filetypes=[("SRT subtitles", "*.srt")])
         if path:
-            Path(path).write_text(render_srt(self.segments, self.speaker_names),
-                                  encoding="utf-8")
+            self.write_output(path, render_srt(self.segments, self.speaker_names))
+
+    def write_output(self, path: str, content: str):
+        try:
+            Path(path).write_text(content, encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            self.var_status.set("Error: file not saved.")
+            messagebox.showerror(APP_TITLE, f"Could not save the file:\n{path}\n\n{exc}\n\n"
+                                            "The transcription is still available: "
+                                            "try another location.")
+        else:
             self.var_status.set(f"Saved: {path}")
 
     def copy_text(self):
@@ -750,11 +760,80 @@ class App(tk.Tk):
 
 
 # ------------------------------------------------------------------ CLI
+def attach_parent_console():
+    """The Windows .exe is "windowed" and starts without a console: borrow the
+    one of the calling terminal, so that help and errors can be read."""
+    if os.name != "nt" or not MISSING_STREAMS:
+        return
+    import ctypes
+
+    if not ctypes.windll.kernel32.AttachConsole(-1):  # ATTACH_PARENT_PROCESS
+        return  # not started from a terminal
+    for name in MISSING_STREAMS:
+        with contextlib.suppress(OSError):
+            setattr(sys, name, open("CONOUT$", "w", encoding="utf-8", errors="replace"))
+
+
+def speaker_count(value: str) -> int:
+    """argparse type for --speakers: an integer >= 0."""
+    import argparse
+
+    try:
+        n = int(value)
+    except ValueError:
+        n = -1
+    if n < 0:
+        raise argparse.ArgumentTypeError(
+            f"invalid value '{value}': use 0 (automatic) or the number of voices")
+    return n
+
+
+def output_problem(out: Path) -> str | None:
+    """Why `out` cannot be written, or None. Checked before transcribing."""
+    if out.is_dir():
+        return f"the output is a directory: {out}"
+    if not out.parent.is_dir():
+        return f"the output directory does not exist: {out.parent}"
+    try:
+        if out.exists():
+            with open(out, "a", encoding="utf-8"):  # does not alter the content
+                pass
+        else:
+            with tempfile.TemporaryFile(dir=out.parent):
+                pass
+    except OSError as exc:
+        return f"the output is not writable: {exc}"
+    return None
+
+
+def save_fallback(out: Path, text: str) -> Path | None:
+    """Save the transcription in a new file elsewhere, when `out` fails."""
+    for folder in (Path.home(), Path(tempfile.gettempdir())):
+        try:
+            with tempfile.NamedTemporaryFile(
+                    "w", encoding="utf-8", dir=folder, prefix=f"{out.stem[:50]}_",
+                    suffix=out.suffix, delete=False) as f:
+                f.write(text)
+            return Path(f.name)
+        except OSError:
+            continue
+    return None
+
+
+def report_error(out: Path, message: str):
+    """Print the error and, if possible, write it next to the output file."""
+    with contextlib.suppress(OSError):
+        out.with_suffix(".error.txt").write_text(message, encoding="utf-8")
+    with contextlib.suppress(OSError):
+        print(message, file=sys.stderr)
+
+
 def run_cli(argv: list[str]) -> int:
     """Mode without GUI:
     mp4_to_text.exe video.mp4 -o text.txt [--model small] [--lang it] [--speakers 0|N]"""
     import argparse
 
+    attach_parent_console()
     ap = argparse.ArgumentParser(prog=APP_NAME)
     ap.add_argument("video")
     ap.add_argument("-o", "--output", required=True, help="output .txt or .srt file")
@@ -762,10 +841,14 @@ def run_cli(argv: list[str]) -> int:
     ap.add_argument("--lang", default=None, help="language code (e.g. it, en)")
     ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     ap.add_argument("--no-vad", action="store_true")
-    ap.add_argument("--speakers", type=int, default=None, metavar="N",
+    ap.add_argument("--speakers", type=speaker_count, default=None, metavar="N",
                     help="recognize voices: 0 = automatic count, N = number of voices")
     ap.add_argument("--timestamps", action="store_true", help="timestamps in the .txt")
     a = ap.parse_args(argv)
+    out = Path(a.output)
+    problem = output_problem(out)
+    if problem:
+        ap.error(problem)
 
     q: queue.Queue = queue.Queue()
     Transcriber(a.video, a.model, a.lang, a.device, not a.no_vad, q,
@@ -778,16 +861,21 @@ def run_cli(argv: list[str]) -> int:
             segs.append(tuple(p))
         elif kind == "error":
             error = p[0]
-    out = Path(a.output)
     if error:
-        out.with_suffix(".error.txt").write_text(error, encoding="utf-8")
-        print(error, file=sys.stderr)
+        report_error(out, error)
         return 1
     if out.suffix.lower() == ".srt":
         text = render_srt(segs, {})
     else:
         text = render_plain(segs, {}, a.timestamps)
-    out.write_text(text, encoding="utf-8")
+    try:
+        out.write_text(text, encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        saved = save_fallback(out, text)
+        where = (f"The transcription was saved to: {saved}" if saved
+                 else f"No fallback location is writable. Transcription:\n\n{text}")
+        report_error(out, f"Could not write {out}: {exc}\n{where}")
+        return 1
     return 0
 
 
