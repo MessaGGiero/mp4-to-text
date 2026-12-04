@@ -52,6 +52,25 @@ python mp4_to_text.py
 
 ### Linux
 
+> **Important:** on many Linux distributions, Python's graphical library (**Tkinter**) is **not installed by default**. It must be installed as a system package: it cannot be installed with `pip` inside the virtual environment. Without it the application does not start, not even in command line mode, and fails with `ModuleNotFoundError: No module named 'tkinter'`.
+
+First install the system packages (Debian/Ubuntu):
+
+```bash
+sudo apt update
+sudo apt install python3-tk python3-venv
+```
+
+Check that Tkinter is available (it prints the Tk version):
+
+```bash
+python3 -c "import tkinter; print(tkinter.TkVersion)"
+```
+
+An existing `.venv` created from the system Python sees Tkinter as soon as the package is installed: there is no need to recreate it.
+
+Then create the virtual environment and install the Python dependencies:
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
