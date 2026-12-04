@@ -13,6 +13,8 @@ by person.
 from __future__ import annotations
 
 import bisect
+import contextlib
+import multiprocessing
 import os
 import queue
 import shutil
@@ -169,25 +171,38 @@ def extract_audio(path: str, cancel: threading.Event | None = None,
 
 
 # ---------------------------------------------------------- diarization
-def _download(url: str, dest: Path, cancel: threading.Event, on_progress=None):
+@contextlib.contextmanager
+def _atomic_path(dest: Path):
+    """Yield a temporary '.part' path that becomes `dest` only if the block
+    succeeds, so that a partial file is never mistaken for a complete one."""
     tmp = dest.with_name(dest.name + ".part")
+    try:
+        yield tmp
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _download(url: str, dest: Path, cancel: threading.Event, on_progress=None):
     req = urllib.request.Request(url, headers={"User-Agent": APP_NAME})
-    with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        while True:
-            if cancel.is_set():
-                f.close()
-                tmp.unlink(missing_ok=True)
-                raise TranscriptionCancelled
-            buf = resp.read(256 * 1024)
-            if not buf:
-                break
-            f.write(buf)
-            done += len(buf)
-            if on_progress and total:
-                on_progress(done / total * 100)
-    tmp.replace(dest)
+    with _atomic_path(dest) as tmp:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                if cancel.is_set():
+                    raise TranscriptionCancelled
+                buf = resp.read(256 * 1024)
+                if not buf:
+                    break
+                f.write(buf)
+                done += len(buf)
+                if on_progress and total:
+                    on_progress(done / total * 100)
+        # read() returns b"" without raising if the connection drops early
+        if total and done != total:
+            raise RuntimeError(f"Incomplete download: received {done} of {total} bytes. "
+                               "Check the connection and try again.")
 
 
 def ensure_diarization_models(cancel: threading.Event, post) -> tuple[Path, Path]:
@@ -206,8 +221,9 @@ def ensure_diarization_models(cancel: threading.Event, post) -> tuple[Path, Path
                            if m.isfile() and m.name.endswith("/model.onnx")), None)
             if member is None:
                 raise RuntimeError("Invalid segmentation model archive.")
-            with tar.extractfile(member) as src, open(seg, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+            with _atomic_path(seg) as tmp:
+                with tar.extractfile(member) as src, open(tmp, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
         archive.unlink(missing_ok=True)
 
     if not emb.exists():
@@ -776,6 +792,9 @@ def run_cli(argv: list[str]) -> int:
 
 
 def main():
+    # In a frozen executable, multiprocessing helpers (e.g. the resource tracker
+    # on Linux) re-run the program: handle them before parsing the arguments.
+    multiprocessing.freeze_support()
     if len(sys.argv) > 1:
         sys.exit(run_cli(sys.argv[1:]))
     App().mainloop()
