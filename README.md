@@ -100,10 +100,14 @@ mp4_to_text.exe video.mp4 -o transcript.txt [options]
 | `--lang` | Language code (e.g. `it`, `en`); automatic detection if omitted |
 | `--device` | `auto` (default), `cpu`, `cuda` |
 | `--no-vad` | Disable the silence filter |
-| `--speakers N` | Enable speaker recognition: `0` = automatic count, `N` = number of speakers |
+| `--speakers N` | Enable speaker recognition: `0` = automatic count, `N` = number of speakers (negative values are rejected) |
 | `--timestamps` | Add timestamps to the `.txt` output |
 
-On error, a `<output>.error.txt` file is written and the exit code is `1`.
+The output location is checked before transcribing. Invalid arguments, including an output that cannot be written, print a message and exit with code `2`.
+
+If the transcription fails, a `<output>.error.txt` file is written when possible and the exit code is `1`. If only writing the output fails, the transcription is saved to a new file in the home directory (or in the temporary directory) and its path is reported.
+
+On Windows the executable has no console of its own: it writes help and errors to the terminal it was started from. The terminal does not wait for it, so the messages may appear after the prompt (use `start /wait` to wait and read the exit code).
 
 Example:
 
